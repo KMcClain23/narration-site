@@ -53,6 +53,44 @@ export function chapterPhrase(chapter: unknown): string {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
+ * Enough of the words to recognise it, not the whole correction.
+ *
+ * The deleted pickup's text is in the event precisely because the row is gone
+ * and the id cannot say what was in it — but the log is scanned, not studied,
+ * and a 300-character correction would push every other line off the screen.
+ */
+function clip(s: string, n = 60): string {
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n - 1);
+  const space = cut.lastIndexOf(" ");
+  // Break on a word, not mid-syllable — "in all tho…" reads as corruption.
+  return `${(space > n / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/**
+ * "1 September" — the same shape the pickup emails use.
+ *
+ * ── PINNED TO UTC, DELIBERATELY ────────────────────────────────────────────
+ *
+ * Without a `timeZone` this takes the HOST's zone, and this module has three
+ * hosts: the log page, the sweep, and email next. `missing_since` for Closing
+ * Credits is 2026-09-01T04:13Z, which renders as "1 September" on Vercel and
+ * "31 August" on Dean's laptop — the same event, two different dates, decided
+ * by where the code happened to run.
+ *
+ * Every timestamp in this table is stored in UTC, so UTC is the frame that
+ * makes the sentence mean one thing everywhere.
+ */
+function dayPhrase(iso: unknown): string | null {
+  const s = str(iso);
+  if (!s) return null;
+  const d = new Date(s);
+  return isNaN(d.getTime())
+    ? null
+    : d.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+}
+
+/**
  * The whole sentence, minus the book — the page shows the title separately so a
  * feed filtered to one book does not repeat it on every line.
  */
@@ -139,6 +177,81 @@ export function describeActivity(e: ActivityEvent): string {
       return waiting !== null && waiting > 0
         ? `${base}${by} — ${plural(waiting, "pickup")} waiting, their clips cut on the next sweep`
         : `${base}${by}`;
+    }
+
+    case "pickup_deleted": {
+      const at = str(d.timestamp_at) ? ` at ${str(d.timestamp_at)}` : "";
+      const was = str(d.was);
+      const kind = str(d.pickup_kind);
+      const thing = kind === "noise" ? "noise pickup" : kind === "misread" ? "misread" : "pickup";
+      /*
+        A DRAFT AND A SENT PICKUP ARE NOT THE SAME LOSS.
+
+        Deleting your own draft is housekeeping — nobody else ever saw it. But a
+        pickup that had already gone out is work the narrator may be part-way
+        through, and one that had come back is a recording she has already made.
+        A single sentence for all three would hide the only part worth noticing.
+      */
+      const stage = was === "draft" ? `a draft ${thing}`
+        : was ? `a ${thing} that had been ${was}`
+        : `a ${thing}`;
+      /*
+        THE WORDS, BECAUSE THE ROW IS GONE.
+
+        This is the whole reason the text travels with the event. "Marizete
+        deleted a pickup" is unanswerable a week later; the correction itself is
+        what lets Dean tell a duplicate from something he still wants doing.
+      */
+      const said = str(d.said);
+      const should = str(d.should_be);
+      const dnote = str(d.note);
+      const text = said && should ? ` — "${clip(said)}" → "${clip(should)}"`
+        : should ? ` — should be "${clip(should)}"`
+        : dnote ? ` — ${clip(dnote)}`
+        : "";
+      return `${subject} deleted ${stage} on ${chapterPhrase(d.chapter)}${at}${text}`;
+    }
+
+    case "edited_externally_changed": {
+      const on = d.now === true;
+      const verb = on
+        ? "marked this book as edited elsewhere"
+        : "cleared the edited-elsewhere mark";
+      /*
+        THE ROLE IS ONLY WORTH SAYING WHEN THE NAME IS NOT.
+
+        A named actor already answers "who". But this flag can be set from an
+        admin script with no `auth.uid()`, and then `actor_name` is null and the
+        subject falls back to "Someone" — at which point the role is the only
+        clue left about where the change came from.
+      */
+      const role = !e.actor_name && str(d.asserted_by_role)
+        ? ` (from an ${str(d.asserted_by_role)} account)`
+        : "";
+      // The note is carried whole, not clipped: the only reason one exists is
+      // that somebody needed to explain a change that would otherwise look wrong.
+      const why = str(d.note) ? `. ${str(d.note)}` : "";
+      return `${subject} ${verb}${role}${why}`;
+    }
+
+    case "upload_record_deleted": {
+      const name = str(d.file_name);
+      const since = dayPhrase(d.missing_since);
+      /*
+        SAY THAT THE FILE WAS ALREADY GONE.
+
+        Without it this reads as "Dean deleted a take", which is the one thing
+        that did not happen — the row is removed, never anything in OneDrive,
+        and the file had vanished before anybody pressed the button. This event
+        exists so the sweep's finding survives the record that carried it.
+      */
+      const gone = since
+        ? `it had been missing from OneDrive since ${since}`
+        : "the file was already gone from OneDrive";
+      const why = str(d.note) ? `. ${str(d.note)}` : "";
+      return `${subject} removed the record of ${
+        name ? `"${name}"` : "an unnamed take"
+      } on ${chapterPhrase(d.chapter)} — ${gone}${why}`;
     }
 
     default:

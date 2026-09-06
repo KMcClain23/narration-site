@@ -1,6 +1,31 @@
 -- ============================================================
 -- narration-site — Supabase migrations
--- Safe to re-run: all statements use IF NOT EXISTS / IF EXISTS
+--
+-- ⚠️ THIS FILE IS NOT A RECORD OF WHAT IS DEPLOYED, AND IT DOES NOT REPLAY.
+--
+-- It looks like both. It is neither, and treating it as either will produce a
+-- database that differs from production in ways nothing here will tell you.
+--
+-- Two known divergences, as of 5 September 2026:
+--
+--   • board_for_session() — the deployed function's RETURN SHAPE differs from
+--     the definition below. Running this file would replace the live one with
+--     an older signature. Android decodes this function with
+--     ignoreUnknownKeys = false, so a shape change empties the board on every
+--     installed build.
+--
+--   • activity_events — the table, its indexes, log_activity(), activity_feed()
+--     and the activity_events_kind_check constraint are NOT IN THIS FILE AT ALL.
+--     They were applied directly in the SQL editor and never written back. The
+--     only mention of the table below is a comment.
+--
+-- There are almost certainly others; these are the two that have been caught.
+-- Before changing anything, read the DEPLOYED definition rather than the one
+-- here — pg_get_functiondef() in the SQL editor, not this file.
+--
+-- The old header said "safe to re-run: all statements use IF NOT EXISTS".
+-- That was true of the CREATE TABLEs and false of everything else: the file is
+-- full of CREATE OR REPLACE FUNCTION, which overwrites unconditionally.
 -- ============================================================
 
 -- board_messages: author ↔ dean messaging thread per card
