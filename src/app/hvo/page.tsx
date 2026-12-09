@@ -3,18 +3,45 @@
 import { useState } from "react";
 import Link from "next/link";
 
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
 export default function HVOPage() {
   const [status, setStatus] = useState<"idle" | "submitting" | "success" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [fileName, setFileName] = useState("");
+  const [coverName, setCoverName] = useState("");
+  const [coverPreview, setCoverPreview] = useState("");
+
+  const handleCoverChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (coverPreview) URL.revokeObjectURL(coverPreview);
+    setCoverName(file?.name ?? "");
+    setCoverPreview(file ? URL.createObjectURL(file) : "");
+  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setStatus("submitting");
     setErrorMsg("");
 
     const form = e.currentTarget;
     const formData = new FormData(form);
+
+    // Vercel rejects request bodies over ~4.5 MB, so check before sending.
+    const snippet = formData.get("snippet") as File | null;
+    const cover = formData.get("cover_art") as File | null;
+    if (!snippet || snippet.size === 0) {
+      setErrorMsg("Please attach your snippet.");
+      setStatus("error");
+      return;
+    }
+    const totalBytes = snippet.size + (cover?.size ?? 0);
+    if (totalBytes > MAX_UPLOAD_BYTES) {
+      setErrorMsg("Your files are too large to send together (4 MB max). Please use a smaller cover image.");
+      setStatus("error");
+      return;
+    }
+
+    setStatus("submitting");
 
     try {
       const res = await fetch("/api/hvo", { method: "POST", body: formData });
@@ -121,7 +148,7 @@ export default function HVOPage() {
             {/* Snippet Upload */}
             <div>
               <span className="text-[11px] uppercase tracking-[0.18em] text-white/40 font-medium block mb-1">
-                Snippet <span className="text-white/25 normal-case tracking-normal text-[10px]">(optional)</span>
+                Snippet <span className="text-[#D4AF37]">*</span>
               </span>
               <p className="text-[11px] text-white/30 mb-2">
                 300 words or less · .txt, .doc, .docx, or .pdf
@@ -141,9 +168,45 @@ export default function HVOPage() {
                   name="snippet"
                   type="file"
                   accept=".txt,.doc,.docx,.pdf"
+                  required
                   className="sr-only"
                   disabled={status === "submitting"}
                   onChange={e => setFileName(e.target.files?.[0]?.name ?? "")}
+                />
+              </label>
+            </div>
+
+            {/* Cover Art Upload */}
+            <div>
+              <span className="text-[11px] uppercase tracking-[0.18em] text-white/40 font-medium block mb-1">
+                Cover Art <span className="text-white/25 normal-case tracking-normal text-[10px]">(optional)</span>
+              </span>
+              <p className="text-[11px] text-white/30 mb-2">
+                .jpg, .png, or .webp · under 4 MB
+              </p>
+              <label className={`flex items-center gap-3 w-full rounded-lg border border-white/8 px-4 py-3 cursor-pointer transition hover:border-[#D4AF37]/30 ${status === "submitting" ? "opacity-50 pointer-events-none" : ""}`}>
+                {coverPreview ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={coverPreview} alt="" onError={() => setCoverPreview("")} className="h-12 w-8 shrink-0 rounded-sm object-cover" />
+                ) : (
+                  <svg className="h-4 w-4 shrink-0 text-white/30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                  </svg>
+                )}
+                <span className="text-sm truncate">
+                  {coverName ? (
+                    <span className="text-white/70">{coverName}</span>
+                  ) : (
+                    <span className="text-white/25">Choose image…</span>
+                  )}
+                </span>
+                <input
+                  name="cover_art"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="sr-only"
+                  disabled={status === "submitting"}
+                  onChange={handleCoverChange}
                 />
               </label>
             </div>
