@@ -2,7 +2,14 @@
 
 import { useMemo, useRef, useState } from "react";
 import type { NarratorEvent } from "@/lib/events";
-import { eventBadge, formatEventDates, isUpcoming } from "@/lib/event-dates";
+import {
+  DEFAULT_TIME_ZONE,
+  EVENT_TIME_ZONES,
+  eventBadge,
+  formatEventDates,
+  formatEventTimes,
+  isUpcoming,
+} from "@/lib/event-dates";
 
 type Draft = {
   title: string;
@@ -11,9 +18,52 @@ type Draft = {
   location: string;
   url: string;
   details: string;
+  image_url: string;
+  start_time: string;
+  end_time: string;
+  time_zone: string;
 };
 
-const EMPTY: Draft = { title: "", starts_on: "", ends_on: "", location: "", url: "", details: "" };
+const EMPTY: Draft = {
+  title: "",
+  starts_on: "",
+  ends_on: "",
+  location: "",
+  url: "",
+  details: "",
+  image_url: "",
+  start_time: "",
+  end_time: "",
+  time_zone: DEFAULT_TIME_ZONE,
+};
+
+const MAX_EDGE = 1600;
+
+/**
+ * Shrinks a photo in the browser before upload. Phone photos are often 5+ MB
+ * and 4000px wide; the page never shows them larger than ~800px, so this keeps
+ * uploads quick on mobile data and the public page fast. Returns the original
+ * file if the browser can't decode it.
+ */
+async function shrinkImage(file: File): Promise<Blob> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    const w = Math.round(bitmap.width * scale);
+    const h = Math.round(bitmap.height * scale);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, "image/jpeg", 0.85));
+    return blob ?? file;
+  } catch {
+    return file;
+  }
+}
 
 function todayLocal(): string {
   const now = new Date();
@@ -32,6 +82,8 @@ export function EventsEditor({ token, initialEvents }: { token: string; initialE
   const [editingId, setEditingId] = useState<string | null>(null);
   const [multiDay, setMultiDay] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
@@ -44,7 +96,7 @@ export function EventsEditor({ token, initialEvents }: { token: string; initialE
   const upcoming = sorted.filter(e => isUpcoming(e.starts_on, e.ends_on, today));
   const past = sorted.filter(e => !isUpcoming(e.starts_on, e.ends_on, today)).reverse();
 
-  const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+  const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setDraft(d => ({ ...d, [k]: e.target.value }));
 
   const resetForm = () => {
@@ -62,6 +114,10 @@ export function EventsEditor({ token, initialEvents }: { token: string; initialE
       location: ev.location,
       url: ev.url,
       details: ev.details,
+      image_url: ev.image_url,
+      start_time: ev.start_time?.slice(0, 5) ?? "",
+      end_time: ev.end_time?.slice(0, 5) ?? "",
+      time_zone: ev.time_zone || DEFAULT_TIME_ZONE,
     });
     setMultiDay(!!ev.ends_on);
     setEditingId(ev.id);
@@ -81,13 +137,38 @@ export function EventsEditor({ token, initialEvents }: { token: string; initialE
     return json;
   };
 
+  const handlePickImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploading(true);
+    setError("");
+    try {
+      const blob = await shrinkImage(file);
+      const body = new FormData();
+      body.append("image", blob, "event.jpg");
+      const res = await fetch("/api/events/image", { method: "POST", headers: { "x-events-key": token }, body });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Couldn't upload the picture.");
+      setDraft(d => ({ ...d, image_url: json.url }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't upload the picture.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setError("");
     setNotice("");
     try {
-      const body = { ...draft, ends_on: multiDay ? draft.ends_on : "" };
+      const body = {
+        ...draft,
+        ends_on: multiDay ? draft.ends_on : "",
+        end_time: draft.start_time ? draft.end_time : "",
+      };
       if (editingId) {
         const { event } = await call(`/api/events/${editingId}`, "PATCH", body);
         setEvents(list => list.map(x => (x.id === editingId ? event : x)));
@@ -193,6 +274,61 @@ export function EventsEditor({ token, initialEvents }: { token: string; initialE
             More than one day
           </label>
 
+          <div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className={labelCls}>
+                Start time <span className="text-white/35 font-normal">(optional)</span>
+                <input
+                  type="time"
+                  value={draft.start_time}
+                  onChange={set("start_time")}
+                  disabled={saving}
+                  className={inputCls}
+                />
+              </label>
+              <label className={labelCls}>
+                End time <span className="text-white/35 font-normal">(optional)</span>
+                <input
+                  type="time"
+                  value={draft.end_time}
+                  onChange={set("end_time")}
+                  disabled={saving || !draft.start_time}
+                  className={inputCls}
+                />
+              </label>
+            </div>
+            {draft.start_time ? (
+              <div className="mt-3 flex items-center gap-3">
+                <label className="text-sm text-white/60 shrink-0" htmlFor="event-zone">
+                  Time zone
+                </label>
+                <select
+                  id="event-zone"
+                  value={draft.time_zone}
+                  onChange={set("time_zone")}
+                  disabled={saving}
+                  className="flex-1 rounded-xl bg-black/30 border border-white/10 px-3 py-2.5 text-base text-white focus:outline-none focus:border-[#D4AF37]/60 [color-scheme:dark]"
+                >
+                  {EVENT_TIME_ZONES.map(z => (
+                    <option key={z.value} value={z.value}>
+                      {z.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setDraft(d => ({ ...d, start_time: "", end_time: "" }))}
+                  disabled={saving}
+                  className="shrink-0 text-sm text-white/50 underline underline-offset-2 hover:text-white/80"
+                >
+                  Clear times
+                </button>
+              </div>
+            ) : (
+              <p className="text-xs text-white/40 mt-2">Leave blank for an all-day event.</p>
+            )}
+          </div>
+
           <label className={labelCls}>
             Where <span className="text-white/35 font-normal">(optional)</span>
             <input
@@ -221,6 +357,52 @@ export function EventsEditor({ token, initialEvents }: { token: string; initialE
             />
           </label>
 
+          <div>
+            <p className={labelCls}>
+              Picture <span className="text-white/35 font-normal">(optional)</span>
+            </p>
+            <p className="text-xs text-white/40 mt-1">A poster, banner, or photo of the event. Any shape works.</p>
+            <input ref={fileRef} type="file" accept="image/*" onChange={handlePickImage} className="sr-only" tabIndex={-1} />
+            {draft.image_url ? (
+              <div className="mt-3">
+                <div className="relative overflow-hidden rounded-xl border border-white/10 bg-black/40">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={draft.image_url} alt="" className="mx-auto max-h-64 w-auto object-contain" />
+                </div>
+                <div className="flex gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    disabled={saving || uploading}
+                    className="flex-1 rounded-full border border-white/15 py-2.5 text-sm font-semibold text-white/85 hover:bg-white/5 disabled:opacity-50"
+                  >
+                    {uploading ? "Uploading…" : "Change picture"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraft(d => ({ ...d, image_url: "" }))}
+                    disabled={saving || uploading}
+                    className="flex-1 rounded-full border border-white/15 py-2.5 text-sm font-semibold text-white/60 hover:bg-white/5 disabled:opacity-50"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={saving || uploading}
+                className="mt-3 flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-white/15 bg-black/20 px-4 py-7 text-white/60 hover:border-[#D4AF37]/50 hover:text-white/80 transition disabled:opacity-50"
+              >
+                <svg className="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6} aria-hidden>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                </svg>
+                <span className="text-base font-medium">{uploading ? "Uploading…" : "Add a picture"}</span>
+              </button>
+            )}
+          </div>
+
           <label className={labelCls}>
             Details <span className="text-white/35 font-normal">(optional)</span>
             <textarea
@@ -247,7 +429,7 @@ export function EventsEditor({ token, initialEvents }: { token: string; initialE
             )}
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || uploading}
               className="flex-1 rounded-full bg-[#D4AF37] text-black px-6 py-3.5 text-base font-bold hover:bg-[#E0C15A] active:scale-[0.99] disabled:opacity-50"
             >
               {saving ? "Saving…" : editingId ? "Save changes" : "Add event"}
@@ -310,6 +492,7 @@ function EventRow({
           <p className="font-semibold leading-snug break-words">{ev.title}</p>
           <p className="text-sm text-white/55 mt-0.5">
             {formatEventDates(ev.starts_on, ev.ends_on)}
+            {ev.start_time && <> · {formatEventTimes(ev)}</>}
             {ev.location && <> · {ev.location}</>}
           </p>
         </div>

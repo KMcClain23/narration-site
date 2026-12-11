@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { canEditEvents, listEvents, parseEventInput } from "@/lib/events";
+import { canEditEvents, EVENT_COLUMNS, listEvents, parseEventInput } from "@/lib/events";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
   const { data, error } = await supabaseAdmin
     .from("narrator_events")
     .insert(parsed.value)
-    .select("id,title,starts_on,ends_on,location,url,details")
+    .select(EVENT_COLUMNS)
     .single();
   if (error) {
     console.error("narrator_events insert failed:", error.message);

@@ -2425,3 +2425,21 @@ alter table event_edit_links enable row level security;
 drop policy if exists event_edit_links_service_role on event_edit_links;
 create policy event_edit_links_service_role on event_edit_links
   for all using (auth.role() = 'service_role') with check (auth.role() = 'service_role');
+
+-- An optional picture for each event (a poster or banner), stored in the R2
+-- media bucket under events/. Empty string means no picture. The server only
+-- accepts URLs it issued itself, so the public page never loads an image from
+-- an address someone typed.
+alter table narrator_events add column if not exists image_url text not null default '';
+
+-- Optional start and end times for events, in the event's own time zone.
+-- No start time means an all-day event. An end time without a start time
+-- would mean nothing, so it is refused. On a multi-day event the end time is
+-- on ends_on.
+alter table narrator_events add column if not exists start_time time;
+alter table narrator_events add column if not exists end_time time;
+alter table narrator_events add column if not exists time_zone text not null default 'America/Los_Angeles';
+
+alter table narrator_events drop constraint if exists narrator_events_times;
+alter table narrator_events add constraint narrator_events_times
+  check (end_time is null or start_time is not null);

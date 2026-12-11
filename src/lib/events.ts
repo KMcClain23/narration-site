@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isAdminRequest } from "@/lib/require-admin";
 import { clientIp, rateLimit } from "@/lib/pickup-link";
+import { DEFAULT_TIME_ZONE, isEventTimeZone } from "@/lib/event-dates";
 
 /**
  * Events Dean will be at as a narrator.
@@ -21,9 +22,31 @@ export type NarratorEvent = {
   location: string;
   url: string;
   details: string;
+  image_url: string; // "" when there is no picture
+  start_time: string | null; // "HH:MM" or "HH:MM:SS"; null = all-day
+  end_time: string | null; // on ends_on for a multi-day event
+  time_zone: string; // IANA zone the times are in
 };
 
-const COLUMNS = "id,title,starts_on,ends_on,location,url,details";
+export const EVENT_COLUMNS =
+  "id,title,starts_on,ends_on,location,url,details,image_url,start_time,end_time,time_zone";
+const COLUMNS = EVENT_COLUMNS;
+
+// ── Event pictures ───────────────────────────────────────────────────────────
+
+export const EVENT_IMAGE_PREFIX = "events/";
+
+function mediaBase(): string {
+  return (process.env.R2_MEDIA_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
+}
+
+/** The R2 object key for a picture URL this server issued, or null for anything else. */
+export function eventImageKey(url: string): string | null {
+  const base = mediaBase();
+  if (!base || !url.startsWith(`${base}/${EVENT_IMAGE_PREFIX}`)) return null;
+  const key = url.slice(base.length + 1);
+  return /^events\/[a-z0-9-]+\.(jpg|png|webp)$/.test(key) ? key : null;
+}
 
 export async function listEvents(): Promise<NarratorEvent[]> {
   const { data, error } = await supabaseAdmin
@@ -104,6 +127,14 @@ export function parseEventInput(body: unknown): { ok: true; value: EventInput } 
   const location = str(b.location, 200);
   let url = str(b.url, 500);
   const details = str(b.details, 2000);
+  const image_url = str(b.image_url, 500);
+  const startRaw = str(b.start_time, 8);
+  const endRaw = str(b.end_time, 8);
+  const zoneRaw = str(b.time_zone, 64);
+
+  if (image_url && !eventImageKey(image_url)) {
+    return { ok: false, error: "That picture didn't upload properly. Please choose it again." };
+  }
 
   if (!title) return { ok: false, error: "Please give the event a name." };
   if (!isRealDate(starts_on)) return { ok: false, error: "Please pick a date." };
@@ -127,5 +158,19 @@ export function parseEventInput(body: unknown): { ok: true; value: EventInput } 
     }
   }
 
-  return { ok: true, value: { title, starts_on, ends_on, location, url, details } };
+  const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+  if (startRaw && !TIME_RE.test(startRaw)) return { ok: false, error: "The start time isn't a valid time." };
+  if (endRaw && !TIME_RE.test(endRaw)) return { ok: false, error: "The end time isn't a valid time." };
+  const start_time = startRaw ? startRaw.slice(0, 5) : null;
+  const end_time = endRaw ? endRaw.slice(0, 5) : null;
+  if (end_time && !start_time) return { ok: false, error: "Please add a start time too, or clear the end time." };
+  if (start_time && end_time && !ends_on && end_time <= start_time) {
+    return { ok: false, error: "The end time is before the start time." };
+  }
+  const time_zone = isEventTimeZone(zoneRaw) ? zoneRaw : DEFAULT_TIME_ZONE;
+
+  return {
+    ok: true,
+    value: { title, starts_on, ends_on, location, url, details, image_url, start_time, end_time, time_zone },
+  };
 }
