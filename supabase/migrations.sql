@@ -2367,3 +2367,61 @@ begin
   )));
 end
 $function$;
+
+-- ---------------------------------------------------------------------------
+-- Events Dean will be at as a narrator, shown publicly on /events.
+--
+-- Added to by someone without an account, through a private link (see
+-- event_edit_links below), so every write goes through a server route holding
+-- the service key. Nothing here is readable or writable by anon directly.
+create table if not exists narrator_events (
+  id         uuid        primary key default gen_random_uuid(),
+  title      text        not null,
+  starts_on  date        not null,
+  ends_on    date,
+  location   text        not null default '',
+  url        text        not null default '',
+  details    text        not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint narrator_events_dates check (ends_on is null or ends_on >= starts_on)
+);
+
+create index if not exists narrator_events_starts_on_idx on narrator_events (starts_on);
+
+alter table narrator_events enable row level security;
+
+drop policy if exists narrator_events_service_role on narrator_events;
+create policy narrator_events_service_role on narrator_events
+  for all using (auth.role() = 'service_role') with check (auth.role() = 'service_role');
+
+create or replace function public.narrator_events_touch_updated_at()
+returns trigger language plpgsql set search_path = public as $fn$
+begin
+  new.updated_at := now();
+  return new;
+end $fn$;
+
+drop trigger if exists narrator_events_touch_updated_at on public.narrator_events;
+create trigger narrator_events_touch_updated_at
+  before update on public.narrator_events
+  for each row execute function public.narrator_events_touch_updated_at();
+
+-- The no-login link for adding events.
+--
+-- ONLY THE SHA-256 OF THE TOKEN IS STORED. The link itself is a bearer
+-- credential with no second factor, so a database read must not be enough to
+-- use it. Turning a link off is setting revoked_at; a new link is a new row.
+create table if not exists event_edit_links (
+  id         uuid        primary key default gen_random_uuid(),
+  token_hash text        not null unique,
+  label      text        not null default '',
+  created_at timestamptz not null default now(),
+  revoked_at timestamptz
+);
+
+alter table event_edit_links enable row level security;
+
+drop policy if exists event_edit_links_service_role on event_edit_links;
+create policy event_edit_links_service_role on event_edit_links
+  for all using (auth.role() = 'service_role') with check (auth.role() = 'service_role');
